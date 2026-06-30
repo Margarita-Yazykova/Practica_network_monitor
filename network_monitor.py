@@ -20,7 +20,7 @@ class NetworkMonitor:
         self.start_monitoring()
 
     def create_interface(self):
-        #Все элементы интерфейса
+        ## Все элементы интерфейса
 
         # Панель фильтров
         filter_frame = ttk.LabelFrame(self.root, text="Фильтры", padding="10")
@@ -101,7 +101,7 @@ class NetworkMonitor:
         self.suspicious_label.pack(side=tk.LEFT, padx=20)
 
     def get_connections(self):
-        #Сбор информации о сетевых соединениях
+        ##Сбор информации о сетевых соединениях
         connections = []
         try:
             for conn in psutil.net_connections(kind='inet'):
@@ -149,8 +149,75 @@ class NetworkMonitor:
 
         return connections
 
+    def check_if_suspicious(self, connection):
+        ## Проверка соединения на подозрительную активность
+        reasons = []
+
+        # Проверка подозрительных портов
+        suspicious_ports = [445, 3389, 5900, 1433, 3306, 8080, 6667, 23, 21, 25]
+        try:
+            parts = connection['remote'].split(':')
+            if len(parts) >= 2:
+                port = int(parts[-1])
+                if port in suspicious_ports:
+                    reasons.append(f"Подозрительный порт {port}")
+        except:
+            pass
+
+        # Проверка подозрительных состояний
+        if connection['state'] in ['SYN_SENT', 'SYN_RECV']:
+            reasons.append(f"Подозрительное состояние: {connection['state']}")
+
+        # Проверка локальной сети
+        ip = connection['remote'].split(':')[0]
+        if ip.startswith('192.168.') and ip != '0.0.0.0':
+            reasons.append("Подозрительный IP (локальная сеть)")
+
+        # Проверка подозрительных процессов
+        suspicious_processes = ['nc.exe', 'telnet.exe', 'putty.exe']
+        for proc in suspicious_processes:
+            if proc in connection['name'].lower():
+                reasons.append(f"Подозрительный процесс: {connection['name']}")
+
+        if len(reasons) > 0:
+            return True, ", ".join(reasons)
+        else:
+            return False, ""
+
+    def show_notification(self, connection, reason):
+        ## Отображение предупреждения пользователю с защитой от спама
+        if not self.notifications_on:
+            return
+
+        # Создаем ключ для соединения
+        key = f"{connection['remote']}_{connection['pid']}"
+        current_time = time.time()
+
+        # Проверяем, не было ли уведомления за последние 30 секунд
+        if key in self.already_notified:
+            if current_time - self.already_notified[key] < 30:
+                return
+
+        # Запоминаем время уведомления
+        self.already_notified[key] = current_time
+
+        # Формируем сообщение
+        message = (f"ВНИМАНИЕ! Подозрительное соединение!\n\n"
+                   f"Протокол: {connection['protocol']}\n"
+                   f"Локальный: {connection['local']}\n"
+                   f"Удаленный: {connection['remote']}\n"
+                   f"Состояние: {connection['state']}\n"
+                   f"PID: {connection['pid']}\n"
+                   f"Процесс: {connection['name']}\n"
+                   f"Причина: {reason}")
+
+        try:
+            messagebox.showwarning("Подозрительная активность!", message)
+        except:
+            pass
+
     def apply_filter(self):
-        #Фильтрация и отображение соединений
+        ## Фильтрация и отображение соединений
         # Очистка таблицы
         for row in self.table.get_children():
             self.table.delete(row)
@@ -175,21 +242,44 @@ class NetworkMonitor:
             if pid and str(conn['pid']) != pid:
                 continue
 
-            self.table.insert("", tk.END, values=(
+            # Проверяем на подозрительность
+            is_suspicious, _ = self.check_if_suspicious(conn)
+
+            # Вставляем в таблицу
+            row = self.table.insert("", tk.END, values=(
                 conn['protocol'], conn['local'], conn['remote'],
                 conn['state'], conn['pid'], conn['name']
             ))
 
+            # Подсвечиваем подозрительные красным
+            if is_suspicious:
+                self.table.item(row, foreground="red")
+
     def update_real_time(self):
-        #Обновление данных в реальном времени
+        # Обновление данных в реальном времени
         if not hasattr(self, 'running') or not self.running:
             return
 
         try:
+            # Получаем соединения
             self.all_connections = self.get_connections()
+
+            # Проверяем каждое на подозрительность
+            suspicious_count = 0
+            for conn in self.all_connections:
+                is_suspicious, reason = self.check_if_suspicious(conn)
+                if is_suspicious:
+                    suspicious_count += 1
+                    self.show_notification(conn, reason)
+
+            # Обновляем статистику
             self.total_label.config(text=f"Всего: {len(self.all_connections)}")
+            self.suspicious_label.config(text=f"Подозрительных: {suspicious_count}")
             self.status_label.config(text=f"Обновлено: {time.strftime('%H:%M:%S')}")
+
+            # Применяем фильтры
             self.apply_filter()
+
         except:
             self.status_label.config(text="Ошибка! Повтор...")
 
@@ -204,7 +294,6 @@ class NetworkMonitor:
         self.apply_filter()
 
     def toggle_notifications(self):
-        #Включение/выключение уведомлений
         self.notifications_on = not self.notifications_on
         if self.notifications_on:
             self.notif_btn.config(text="🔔 Уведомления ВКЛ")
@@ -212,7 +301,7 @@ class NetworkMonitor:
             self.notif_btn.config(text="🔕 Уведомления ВЫКЛ")
 
     def export_data(self):
-        #Экспорт в CSV
+        # Экспорт в CSV
         try:
             filename = f"connections_{time.strftime('%Y%m%d_%H%M%S')}.csv"
             with open(filename, 'w', encoding='utf-8') as f:
@@ -232,7 +321,6 @@ class NetworkMonitor:
     def on_close(self):
         self.running = False
         self.root.destroy()
-
 
 if __name__ == "__main__":
     window = tk.Tk()
